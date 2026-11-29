@@ -79,7 +79,7 @@ enum TrendMetric: String, CaseIterable, Identifiable {
 
     var unit: String {
         switch self {
-        case .readiness, .sleepScore, .asleep, .steps, .stress: return ""
+        case .readiness, .sleepScore, .asleep, .regularity, .steps, .stress: return ""
         case .restingHR: return "bpm"
         case .hrv: return "ms"
         case .temperature: return UnitSettings.shared.temperature.symbol
