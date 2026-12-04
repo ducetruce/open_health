@@ -42,7 +42,7 @@ enum BLEError: Error, CustomStringConvertible {
     var description: String {
         switch self {
         case .ringNotAdvertising(let count): return "no ring advertisement found (\(count) other Bluetooth devices detected)"
-        case .poweredOff: return "Bluetooth is off or not authorized"
+        case .poweredOff: return "Bluetooth is off. Turn it on in Settings → Bluetooth (the Control Center button only stops new connections until tomorrow), and check Settings → Privacy & Security → Bluetooth allows Open Oura"
         case .notFound: return "ring service/characteristics not found"
         case .noWriteCharacteristic: return "no write characteristic (98ED0002)"
         case .disconnected: return "ring disconnected"
@@ -125,9 +125,14 @@ final class BLETransport: NSObject, RingTransport, CBCentralManagerDelegate, CBP
         // CoreBluetooth requires a SERIAL queue for delegate callbacks; a concurrent
         // global queue can deliver them out of order (e.g. a notify confirmation
         // racing service discovery).
+        // No system "Turn On Bluetooth to allow new connections" alert: the app makes
+        // a manager for every sync, including the automatic ones on opening the app
+        // and in the background, so the alert would pop up again and again whenever
+        // Bluetooth is off. A sync started by the user explains it in the app instead.
         central = CBCentralManager(
             delegate: self,
-            queue: bleQueue)
+            queue: bleQueue,
+            options: [CBCentralManagerOptionShowPowerAlertKey: false])
     }
 
     /// Scan → connect → discover. Resolves once the write characteristic is ready
