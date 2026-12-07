@@ -41,6 +41,9 @@ struct HeaderButtons: View {
         if let battery {
             Button(action: actions.ring) {
                 HStack(spacing: 4) {
+                    if BatterySaver.isOn {
+                        Image(systemName: "leaf.fill").font(.system(size: 10)).foregroundStyle(Obs.signal)
+                    }
                     BatteryGlyph(level: Double(battery) / 100)
                     Text("\(battery)%").font(Obs.mono(11)).foregroundStyle(battery < 20 ? Obs.bad : Obs.ink2)
                 }
@@ -817,6 +820,8 @@ struct RingSheet: View {
     let s: Summary
     let onSync: () -> Void
     @Environment(\.dismiss) private var dismiss
+    @AppStorage(BatterySaver.manualKey) private var saverManual = false
+    @AppStorage(BatterySaver.autoKey) private var saverAuto = true
 
     var body: some View {
         NavigationStack {
@@ -825,6 +830,7 @@ struct RingSheet: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         deviceCard(s)
+                        saverCard
                 // nights the shared brain withheld because the ring clock could not
                 // be resolved unambiguously (missing anchor, accelerated counter, or
                 // multi-reboot stall)
@@ -861,6 +867,38 @@ struct RingSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } } }
         }
+    }
+
+    /// Battery saver: the switch, the automatic low-battery switch, what it turns off,
+    /// and how much battery the ring has been using a day.
+    private var saverCard: some View {
+        let on = saverManual || (saverAuto && BatterySaver.autoActive)
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                ObsTag("Battery saver", icon: "leaf")
+                Spacer()
+                Text(on ? (saverManual ? "ON" : "ON · LOW BATTERY") : "OFF")
+                    .font(Obs.label(10)).tracking(1.4).foregroundStyle(on ? Obs.signal : Obs.muted)
+            }
+            Toggle(isOn: $saverManual) {
+                Text("Battery saver").font(Obs.mono(14)).foregroundStyle(Obs.ink)
+            }
+            .tint(Obs.signal)
+            Toggle(isOn: $saverAuto) {
+                Text("Turn on below \(BatterySaver.turnOnBelow)%, off again above \(BatterySaver.turnOffAbove)%")
+                    .font(Obs.mono(13)).foregroundStyle(Obs.ink2)
+            }
+            .tint(Obs.signal)
+            Text("Turns off blood oxygen, the pulse-waveform recording and exercise heart rate on the ring, and syncs on its own at most every 3 hours. Sleep, readiness, steps and stress keep working. Changes reach the ring at the next sync.")
+                .font(Obs.mono(12)).foregroundStyle(Obs.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            Rectangle().fill(Obs.rule).frame(height: 1)
+            ObsStat(label: "Battery used per day",
+                    value: BatterySaver.dailyUse(s.device?.battery_history).map { String(format: "%.0f%%", $0) } ?? "Needs a day of readings")
+        }
+        .obsCard()
+        .onChange(of: saverManual) { _, _ in BatterySaver.writeFile() }
+        .onChange(of: saverAuto) { _, _ in BatterySaver.writeFile() }
     }
 
     private func deviceCard(_ s: Summary) -> some View {

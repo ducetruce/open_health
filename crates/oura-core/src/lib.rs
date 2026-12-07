@@ -820,16 +820,26 @@ impl RingSession {
                 Err(error) => progress.on_progress(format!("spo2 setting failed: {error}"), 0, 0),
             }
         }
-        // Raw pulse-waveform bursts overnight (`cva_raw_ppg_data`, 0x81): the signal a
-        // cardiovascular-age reading needs. Off on a stock ring and after a key-only
-        // pairing, so ask for it on every sync (CAP_CVA_PPG_SAMPLER = 0x0d). A refusal
-        // doesn't fail the sync.
+        // Battery saver (set by the app in `ring_settings.json` beside the database):
+        // the pulse-waveform sampler and exercise heart rate go off; the app sends
+        // blood oxygen off itself. Without it the waveform sampler is asked for on
+        // every sync, since a stock ring and a key-only pairing leave it off.
+        // Refusals don't fail the sync.
         {
             use oura_protocol::protocol::feature_mode;
+            const EXERCISE_HR: u8 = 0x03;
             const CVA_PPG_SAMPLER: u8 = 0x0d;
-            match client.set_feature_mode(CVA_PPG_SAMPLER, feature_mode::AUTOMATIC).await {
-                Ok(()) => progress.on_progress("pulse waveform on".into(), 0, 0),
+            let saver = battery_saver(&db_path);
+            let cva_mode = if saver { feature_mode::OFF } else { feature_mode::AUTOMATIC };
+            match client.set_feature_mode(CVA_PPG_SAMPLER, cva_mode).await {
+                Ok(()) => progress.on_progress(format!("pulse waveform {}", if saver { "off" } else { "on" }), 0, 0),
                 Err(error) => progress.on_progress(format!("pulse waveform setting failed: {error}"), 0, 0),
+            }
+            if saver {
+                match client.set_feature_mode(EXERCISE_HR, feature_mode::OFF).await {
+                    Ok(()) => progress.on_progress("exercise heart rate off".into(), 0, 0),
+                    Err(error) => progress.on_progress(format!("exercise heart rate setting failed: {error}"), 0, 0),
+                }
             }
         }
         // Push the phone's clock to the ring so this boot logs a `time_sync` anchor.
@@ -1408,4 +1418,14 @@ mod raw_event_tests {
         assert_eq!(store2.lock().unwrap().cursor("S1").unwrap(), 202);
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// Whether the app has battery saver on: `{"battery_saver": true}` in
+/// `ring_settings.json` next to the database. Missing or unreadable means off.
+fn battery_saver(db_path: &str) -> bool {
+    std::fs::read_to_string(std::path::Path::new(db_path).with_file_name("ring_settings.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v["battery_saver"].as_bool())
+        .unwrap_or(false)
 }

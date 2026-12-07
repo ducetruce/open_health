@@ -31,7 +31,7 @@ enum BackgroundSync {
     /// replaces the pending one with the same identifier.
     static func schedule() {
         let refresh = BGAppRefreshTaskRequest(identifier: refreshID)
-        refresh.earliestBeginDate = Date(timeIntervalSinceNow: RingSync.backgroundSyncInterval)
+        refresh.earliestBeginDate = Date(timeIntervalSinceNow: BatterySaver.isOn ? BatterySaver.syncInterval : RingSync.backgroundSyncInterval)
         submit(refresh)
 
         let processing = BGProcessingTaskRequest(identifier: processingID)

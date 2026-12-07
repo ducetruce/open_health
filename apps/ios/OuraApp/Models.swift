@@ -262,6 +262,8 @@ struct OuraImportInfo: Codable {
 struct Device: Codable {
     var serial: String?; var firmware: String?
     var battery_pct: Int?
+    /// [unix seconds, percent] readings over the last two weeks.
+    var battery_history: [[Double]]?
     var battery_v: Double?
     var battery_recorded: String?
     var battery_recorded_hm: String?

@@ -253,12 +253,72 @@ enum BloodOxygen {
     /// What the ring last confirmed, if anything.
     static var applied: Bool? { UserDefaults.standard.object(forKey: appliedKey) as? Bool }
 
+    /// What the ring should have: the user's choice, unless battery saver is on.
+    static var effective: Bool { wanted && !BatterySaver.isOn }
+
     /// The setting to send with the next sync, or nil when the ring already has it.
-    static var pendingChange: Bool? { applied == wanted ? nil : wanted }
+    static var pendingChange: Bool? { applied == effective ? nil : effective }
 
     static func recordApplied(_ value: Bool?) {
         guard let value else { return }
         UserDefaults.standard.set(value, forKey: appliedKey)
+    }
+}
+
+/// Battery saver for the ring: blood oxygen, the pulse-waveform sampler and exercise
+/// heart rate off, and automatic syncs at most every 3 hours. On by hand, or on its
+/// own below 20% until the ring is back above 80%. The sync reads the choice from
+/// `ring_settings.json` beside the database (see oura-core `battery_saver`).
+enum BatterySaver {
+    static let manualKey = "saver.manual"
+    static let autoKey = "saver.auto"
+    private static let autoActiveKey = "saver.autoActive"
+    static let turnOnBelow = 20
+    static let turnOffAbove = 80
+    /// Gap between automatic syncs while on.
+    static let syncInterval: TimeInterval = 3 * 3600
+
+    static var manual: Bool {
+        get { UserDefaults.standard.bool(forKey: manualKey) }
+        set { UserDefaults.standard.set(newValue, forKey: manualKey); writeFile() }
+    }
+    /// Turn on by itself when the battery is low. On unless the user turned it off.
+    static var auto: Bool {
+        get { UserDefaults.standard.object(forKey: autoKey) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: autoKey); writeFile() }
+    }
+    /// Whether the low-battery switch is currently engaged.
+    static var autoActive: Bool { UserDefaults.standard.bool(forKey: autoActiveKey) }
+    static var isOn: Bool { manual || (auto && autoActive) }
+
+    /// Follow the ring's latest battery level: engage below 20%, release above 80%.
+    static func update(battery: Int?) {
+        guard let battery else { return }
+        if battery <= turnOnBelow { UserDefaults.standard.set(true, forKey: autoActiveKey) }
+        else if battery >= turnOffAbove { UserDefaults.standard.set(false, forKey: autoActiveKey) }
+        writeFile()
+    }
+
+    /// Tell the sync (Rust) what to set on the ring.
+    static func writeFile() {
+        let url = DB.url.deletingLastPathComponent().appendingPathComponent("ring_settings.json")
+        let data = try? JSONSerialization.data(withJSONObject: ["battery_saver": isOn])
+        try? data?.write(to: url, options: .atomic)
+    }
+
+    /// Battery used per day, in percent, from the readings while discharging over the
+    /// last week; nil until a day's worth of discharging is known.
+    static func dailyUse(_ history: [[Double]]?) -> Double? {
+        guard let h = history?.filter({ $0.count >= 2 }).sorted(by: { $0[0] < $1[0] }), h.count > 1 else { return nil }
+        let since = (h.last?[0] ?? 0) - 7 * 86_400
+        var drop = 0.0, hours = 0.0
+        for (a, b) in zip(h, h.dropFirst()) where a[0] >= since {
+            let dt = (b[0] - a[0]) / 3600
+            guard dt > 0, dt < 12, b[1] <= a[1] else { continue }
+            drop += a[1] - b[1]
+            hours += dt
+        }
+        return hours >= 24 ? drop / hours * 24 : nil
     }
 }
 
@@ -440,7 +500,7 @@ final class RingSync: ObservableObject {
         let resuming = hasIncompleteSync
         if !resuming,
            let successful = lastSuccessfulSyncAt,
-           now.timeIntervalSince(successful) < Self.automaticSyncCooldown {
+           now.timeIntervalSince(successful) < (BatterySaver.isOn ? BatterySaver.syncInterval : Self.automaticSyncCooldown) {
             return nil
         }
         // A failed scan should not immediately restart because scenePhase bounced.
@@ -465,7 +525,7 @@ final class RingSync: ObservableObject {
         guard !busy, UIApplication.shared.isProtectedDataAvailable,
               let key = Keychain.loadKey(), preferredPeripheralID != nil else { return nil }
         if !hasIncompleteSync, let successful = lastSuccessfulSyncAt,
-           now.timeIntervalSince(successful) < Self.backgroundSyncInterval {
+           now.timeIntervalSince(successful) < (BatterySaver.isOn ? BatterySaver.syncInterval : Self.backgroundSyncInterval) {
             return nil
         }
         backgroundRun = true
@@ -826,6 +886,7 @@ final class RingSync: ObservableObject {
                     }
                     self?.showProgress(stage: stage, bytesLeft: bytesLeft, events: events)
                 }
+                BatterySaver.writeFile()
                 let report = try await s.sync(dbPath: DB.url.path, keyHex: key,
                                               spo2: BloodOxygen.pendingChange, progress: progress)
                 BloodOxygen.recordApplied(report.spo2Set)

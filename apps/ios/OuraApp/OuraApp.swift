@@ -859,6 +859,7 @@ struct RootView: View {
         nonmutating set {
             stored = newValue
             remerge(newValue)
+            BatterySaver.update(battery: newValue?.device?.battery_pct)
         }
     }
     @discardableResult

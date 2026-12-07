@@ -198,6 +198,10 @@ client re-derives packet timing at all — tracked as a follow-up.
   `nap_boost` on readiness / Oura sleep score, points per nap length fitted from the
   export's `sleepmodel` naps, `oura_export::nap_boost`). iOS only (Sleep tab nap cards,
   Today, Readiness page).
+- **Battery saver** (iOS `BatterySaver`, ring sheet): blood oxygen, the pulse-waveform
+  sampler and exercise heart rate off on the ring, automatic syncs every 3 h; on by hand
+  or automatically below 20% until above 80%. The app writes `ring_settings.json`
+  beside the database and oura-core's sync reads it (`battery_saver`).
 - **Daytime stress and resilience** (`oura-summary/src/stress.rs`, summary key `stress`):
   15-minute windows of still, awake time from quality-gated daytime beats
   (`green_ibi_quality_event`), heart rate and RMSSD against a 30-day personal baseline,
