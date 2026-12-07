@@ -215,6 +215,10 @@ struct WorkoutSession: Identifiable, Codable {
 }
 struct Cardio: Codable { var vascular_age: Double?; var chronological_age: Double?; var pwv_ms: Double?; var segments: Int? }
 struct Fitness: Codable { var vo2max: Double? }
+/// One ring recording feature and whether it is on (as the ring last reported).
+struct RingFeature: Codable { var name: String; var on: Bool; var feature: String }
+/// How many of one kind of ring event the database holds.
+struct EventCount: Codable { var name: String; var count: Int }
 /// How much raw pulse-waveform data (for cardiovascular age) the ring has recorded.
 struct PulseWaveform: Codable { var events: Int?; var days: Int?; var last_day: String? }
 struct SleepDebtDay: Codable, Identifiable {
@@ -409,6 +413,9 @@ struct Summary: Codable {
     /// Daytime stress by day and resilience (see `Stress.swift`).
     var stress: StressBlock?
     var pulse_waveform: PulseWaveform?
+    /// The ring's recording features, and every kind of event it has sent.
+    var measuring: [RingFeature]?
+    var event_counts: [EventCount]?
     var error: String?
     // `workouts`/`modelErrors` are filled on-device (not in the FFI JSON), so keep them
     // out of decoding.
@@ -416,7 +423,7 @@ struct Summary: Codable {
         case analysis_digest, analysis_version
         case digest, device, nights, clock, vitals, activity_profile, activity_daily, profile, cardio, fitness, error
         case symptoms
-        case imported_history, oura_import, stress, pulse_waveform
+        case imported_history, oura_import, stress, pulse_waveform, measuring, event_counts
         case sleepDebt = "sleep_debt"
     }
     init() {}
@@ -444,6 +451,8 @@ struct Summary: Codable {
         oura_import = try? c.decodeIfPresent(OuraImportInfo.self, forKey: .oura_import)
         stress = try? c.decodeIfPresent(StressBlock.self, forKey: .stress)
         pulse_waveform = try? c.decodeIfPresent(PulseWaveform.self, forKey: .pulse_waveform)
+        measuring = try? c.decodeIfPresent([RingFeature].self, forKey: .measuring)
+        event_counts = try? c.decodeIfPresent([EventCount].self, forKey: .event_counts)
         error = try? c.decodeIfPresent(String.self, forKey: .error)
     }
     /// Ring days plus days only known from an imported Oura export, newest first.

@@ -831,6 +831,7 @@ struct RingSheet: View {
                     VStack(alignment: .leading, spacing: 18) {
                         deviceCard(s)
                         saverCard
+                        recordingCard
                 // nights the shared brain withheld because the ring clock could not
                 // be resolved unambiguously (missing anchor, accelerated counter, or
                 // multi-reboot stall)
@@ -899,6 +900,55 @@ struct RingSheet: View {
         .obsCard()
         .onChange(of: saverManual) { _, _ in BatterySaver.writeFile() }
         .onChange(of: saverAuto) { _, _ in BatterySaver.writeFile() }
+    }
+
+    /// What the ring records: each optional feature, whether the ring reports it on,
+    /// whether its data has arrived, and what the app does with it.
+    private var recordingCard: some View {
+        let counts = Dictionary((s.event_counts ?? []).map { ($0.name, $0.count) }, uniquingKeysWith: +)
+        let rows: [(key: String, events: [String], use: String)] = [
+            ("daytime_hr", ["green_ibi_quality_event", "ibi_and_amplitude_event"], "Stress, daytime heart rate, workouts"),
+            ("spo2", ["spo2_r_pi_event", "spo2_event"], "Blood oxygen"),
+            ("exercise_hr", ["ehr_trace_event", "ehr_acm_intensity_event"], "Recorded; not decoded yet"),
+            ("real_steps", ["real_step_event_feature_1", "real_step_event_feature_2"], "Recorded; not decoded yet"),
+            ("cva_ppg", ["cva_raw_ppg_data"], "Cardiovascular age (later)"),
+        ]
+        return VStack(alignment: .leading, spacing: 10) {
+            ObsTag("What your ring records", icon: "dot.radiowaves.left.and.right")
+            ForEach(rows, id: \.key) { row in
+                let feature = s.measuring?.first { $0.feature == row.key }
+                let n = row.events.compactMap { counts[$0] }.reduce(0, +)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack {
+                        Text(feature?.name ?? row.key).font(Obs.mono(14)).foregroundStyle(Obs.ink)
+                        Spacer()
+                        Text(feature?.on == true ? "ON" : "OFF").font(Obs.label(10)).tracking(1.2)
+                            .foregroundStyle(feature?.on == true ? Obs.signal : Obs.muted)
+                    }
+                    Text(n > 0 ? "\(Fmt.count(Double(n))) readings · \(row.use)" : "No data yet · \(row.use)")
+                        .font(Obs.mono(11)).foregroundStyle(Obs.ink2)
+                }
+            }
+            if let all = s.event_counts, !all.isEmpty {
+                DisclosureGroup {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(all, id: \.name) { e in
+                            HStack {
+                                Text(e.name).font(Obs.mono(11)).foregroundStyle(Obs.ink2)
+                                Spacer()
+                                Text(Fmt.count(Double(e.count))).font(Obs.mono(11)).foregroundStyle(Obs.ink)
+                            }
+                        }
+                    }
+                    .padding(.top, 6)
+                } label: {
+                    Text("Everything the ring has sent (\(all.count) kinds)").font(Obs.mono(12)).foregroundStyle(Obs.ink2)
+                }
+                .tint(Obs.signal)
+            }
+            Text("Modes are read from the ring at each sync.").font(Obs.mono(11)).foregroundStyle(Obs.muted)
+        }
+        .obsCard()
     }
 
     private func deviceCard(_ s: Summary) -> some View {

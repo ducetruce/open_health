@@ -820,25 +820,50 @@ impl RingSession {
                 Err(error) => progress.on_progress(format!("spo2 setting failed: {error}"), 0, 0),
             }
         }
-        // Battery saver (set by the app in `ring_settings.json` beside the database):
-        // the pulse-waveform sampler and exercise heart rate go off; the app sends
-        // blood oxygen off itself. Without it the waveform sampler is asked for on
-        // every sync, since a stock ring and a key-only pairing leave it off.
-        // Refusals don't fail the sync.
+        // Ring features beyond the stock set (see open_oura docs/ring-features.md):
+        // - the pulse-waveform sampler (cardiovascular age, 0x0d),
+        // - real steps (the ring's own step detection, 0x0b) and exercise heart rate
+        //   (0x03). Oura's app turns exercise heart rate on only after real steps, and
+        //   real steps sits behind a server flag that is off by default, so on most
+        //   rings neither ever runs. This app turns both on, in that order.
+        // Battery saver (`ring_settings.json` beside the database) turns the waveform
+        // sampler and exercise heart rate off instead; the app sends blood oxygen
+        // itself. Afterwards each feature's mode is read back and stored, so the app
+        // shows what the ring is really recording. Refusals don't fail the sync.
         {
             use oura_protocol::protocol::feature_mode;
+            const DAYTIME_HR: u8 = 0x02;
             const EXERCISE_HR: u8 = 0x03;
+            const SPO2: u8 = 0x04;
+            const REAL_STEPS: u8 = 0x0b;
             const CVA_PPG_SAMPLER: u8 = 0x0d;
             let saver = battery_saver(&db_path);
-            let cva_mode = if saver { feature_mode::OFF } else { feature_mode::AUTOMATIC };
-            match client.set_feature_mode(CVA_PPG_SAMPLER, cva_mode).await {
-                Ok(()) => progress.on_progress(format!("pulse waveform {}", if saver { "off" } else { "on" }), 0, 0),
-                Err(error) => progress.on_progress(format!("pulse waveform setting failed: {error}"), 0, 0),
+            let wanted: &[(u8, &str, u8)] = if saver {
+                &[(CVA_PPG_SAMPLER, "pulse waveform", feature_mode::OFF), (EXERCISE_HR, "exercise heart rate", feature_mode::OFF)]
+            } else {
+                &[
+                    (CVA_PPG_SAMPLER, "pulse waveform", feature_mode::AUTOMATIC),
+                    (REAL_STEPS, "real steps", feature_mode::AUTOMATIC),
+                    (EXERCISE_HR, "exercise heart rate", feature_mode::AUTOMATIC),
+                ]
+            };
+            for (id, label, mode) in wanted {
+                match client.set_feature_mode(*id, *mode).await {
+                    Ok(()) => progress.on_progress(
+                        format!("{label} {}", if *mode == feature_mode::OFF { "off" } else { "on" }), 0, 0),
+                    Err(error) => progress.on_progress(format!("{label} setting failed: {error}"), 0, 0),
+                }
             }
-            if saver {
-                match client.set_feature_mode(EXERCISE_HR, feature_mode::OFF).await {
-                    Ok(()) => progress.on_progress("exercise heart rate off".into(), 0, 0),
-                    Err(error) => progress.on_progress(format!("exercise heart rate setting failed: {error}"), 0, 0),
+            let db = std::path::Path::new(&db_path);
+            for (id, key) in [
+                (DAYTIME_HR, "daytime_hr"),
+                (EXERCISE_HR, "exercise_hr"),
+                (SPO2, "spo2"),
+                (REAL_STEPS, "real_steps"),
+                (CVA_PPG_SAMPLER, "cva_ppg"),
+            ] {
+                if let Ok(status) = client.feature_status(id).await {
+                    oura_summary::write_feature_mode(db, key, status.mode as i64);
                 }
             }
         }
