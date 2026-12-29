@@ -232,6 +232,7 @@ struct TodayTab: View, Equatable, TabHelpers {
     let inputs: TabInputs
     let actions: AppActions
     @ObservedObject private var store = WorkoutStore.shared
+    @ObservedObject private var backups = BackupStore.shared
     @State private var readinessFor: DayRef?
 
     nonisolated static func == (a: Self, b: Self) -> Bool { a.inputs == b.inputs }
@@ -242,6 +243,34 @@ struct TodayTab: View, Equatable, TabHelpers {
     var body: some View {
         TabPage { todayTab(s) }
             .sheet(item: $readinessFor) { ref in ReadinessView(s: s, day: ref.day) }
+    }
+
+    /// Nothing outside the app holds the key and history: say so until it does.
+    private var backupWarning: some View {
+        let _ = backups.tick
+        let failing = backups.configured && backups.lastError != nil
+        return Button(action: actions.ring) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "exclamationmark.shield")
+                    .font(.system(size: 18)).foregroundStyle(Obs.alert)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(!backups.configured ? "Your data isn't backed up"
+                         : failing ? "Backups are failing" : "No backup since \(backups.lastLabel)")
+                        .font(Obs.mono(14)).foregroundStyle(Obs.ink)
+                    Text(!backups.configured
+                         ? "Deleting the app would erase your history and pairing key. Tap to choose a backup folder."
+                         : "Tap to back up now.")
+                        .font(Obs.mono(12)).foregroundStyle(Obs.ink2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.system(size: 13)).foregroundStyle(Obs.muted)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .obsCard(padding: 14)
+            .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Obs.alert.opacity(0.5)))
+        }
+        .buttonStyle(.plain)
     }
 
     @ViewBuilder private func todayTab(_ s: Summary) -> some View {
@@ -259,6 +288,7 @@ struct TodayTab: View, Equatable, TabHelpers {
             }
             VStack(alignment: .leading, spacing: 14) {
                 readinessCard(s, night: night, day: key)
+                if isToday, backups.needsAttention { backupWarning }
                 if isToday, let active = store.active {
                     LiveWorkoutCard(active: active, onEnd: actions.finishWorkout)
                 }
@@ -830,6 +860,7 @@ struct RingSheet: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         deviceCard(s)
+                        BackupCard()
                         saverCard
                         recordingCard
                 // nights the shared brain withheld because the ring clock could not

@@ -332,15 +332,16 @@ enum Keychain {
         var add = base
         add[kSecValueData as String] = data
         // Readable while the phone is locked (after the first unlock since boot), so a
-        // background sync can authenticate. Never leaves this device or its backups.
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        // background sync can authenticate. Encrypted iPhone backups carry it to a new phone.
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
         SecItemAdd(add as CFDictionary, nil)
     }
 
-    /// Older installs stored the key as "when unlocked" only. Re-save it with the
-    /// background-friendly accessibility once, while the phone is unlocked.
+    /// Re-save keys stored by older installs ("when unlocked" only, then "this device
+    /// only") with the current accessibility once, while the phone is unlocked: usable
+    /// by background sync, and carried by encrypted iPhone backups to a new phone.
     static func migrateAccessibilityIfNeeded() {
-        let flag = "keychain.accessibility-migrated"
+        let flag = "keychain.accessibility-migrated-2"
         guard !UserDefaults.standard.bool(forKey: flag), let key = loadKey() else { return }
         saveKey(key)
         UserDefaults.standard.set(true, forKey: flag)
@@ -542,6 +543,7 @@ final class RingSync: ObservableObject {
 
     func resetLocalDatabase() async -> Bool {
         pause()
+        await Backup.beforeDestructive("reset")
         WorkCoordinator.shared.invalidateAnalysis()
         await WorkGate.shared.acquire()
         defer { Task { await WorkGate.shared.release() } }
@@ -619,6 +621,11 @@ final class RingSync: ObservableObject {
     }
 
     /// Connect, wire the inbound-frame pump, and run a full sync into the writable DB.
+    /// Pick up the serial a restored backup brought back.
+    func reloadRemembered() {
+        knownSerial = UserDefaults.standard.string(forKey: "ring.serial")
+    }
+
     private func rememberSerial(_ serial: String) {
         guard !serial.isEmpty, serial != "unknown" else { return }
         knownSerial = serial
@@ -652,6 +659,7 @@ final class RingSync: ObservableObject {
         }
 
         dlog("reset", "start — target \(confirmSerial)")
+        await Backup.beforeDestructive("factory reset")
         status = "Looking for \(confirmSerial)…"
         let t = BLETransport(nameContains: "Oura", preferredPeripheralID: preferredPeripheralID)
         transport = t
@@ -748,6 +756,7 @@ final class RingSync: ObservableObject {
             rememberSerial(report.serial)
             rememberPeripheral(t.connectedPeripheralID)
             dlog("pair", "paired \(report.serial) minted=\(report.minted)")
+            Task { await Backup.write(reason: "paired") }
             status = "Paired with \(report.serial) — key saved to this iPhone. Back it up: it can't be read off the ring."
             return report.keyHex
         } catch {
@@ -908,6 +917,7 @@ final class RingSync: ObservableObject {
                 clearIncompleteSync()
                 dlog("sync", "OK run=\(runID) inserted=\(report.inserted) events=\(report.eventsSynced) cursor=\(report.nextCursor)")
                 status = "Sync complete."
+                Task { await Backup.autoIfDue() }
                 return report
             } catch {
                 // the Rust layer packs the diagnostic detail (auth state, missing

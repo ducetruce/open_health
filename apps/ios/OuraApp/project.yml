@@ -94,6 +94,7 @@ targets:
       - path: BackgroundSync.swift
       - path: BLETransport.swift
       - path: RingSync.swift
+      - path: Backup.swift
       - path: ProfileSettings.swift
       - path: EventStore.swift
       - path: ModelCache.swift

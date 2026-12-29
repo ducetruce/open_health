@@ -192,6 +192,7 @@ struct ProfileSettingsView: View {
                                       readiness: calibrated?["readiness"] as? Bool))
                 ouraImport = info
                 let both = (calibrated?["sleep"] as? Bool ?? false) && (calibrated?["readiness"] as? Bool ?? false)
+                Task { await Backup.write(reason: "import") }
                 importStatus = "Imported \(info.days ?? 0) days" + (both ? ". Sleep and Readiness are now on Oura's scale." : ".")
                 onSaved()
             }

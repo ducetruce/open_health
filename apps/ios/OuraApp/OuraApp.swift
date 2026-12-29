@@ -234,36 +234,11 @@ struct SyncView: View {
     @State private var confirmReset = false
     @State private var confirmWipeRing = false
     @State private var showRestorePicker = false
+    @State private var confirmPair = false
+    @State private var mintedKey: String?
+    @State private var restoring = false
     @State private var restoreNote: String?
     @FocusState private var keyFocused: Bool
-
-    /// Validate the chosen file before it replaces anything: a truncated download or
-    /// the wrong file entirely must not destroy a working database.
-    private func restore(from result: Result<[URL], Error>) -> String {
-        guard case .success(let urls) = result, let picked = urls.first else { return "Restore cancelled." }
-        let scoped = picked.startAccessingSecurityScopedResource()
-        defer { if scoped { picked.stopAccessingSecurityScopedResource() } }
-        let staging = FileManager.default.temporaryDirectory
-            .appendingPathComponent("restore-candidate.db")
-        do {
-            try? FileManager.default.removeItem(at: staging)
-            try FileManager.default.copyItem(at: picked, to: staging)
-        } catch { return "Could not read that file: \(error.localizedDescription)" }
-
-        do {
-            let verdict = try databaseIntegrity(dbPath: staging.path)
-            guard verdict.lowercased().contains("ok") else {
-                return "That file is not a healthy database (\(verdict)). Nothing changed."
-            }
-        } catch { return "That file is not an Open Oura backup. Nothing changed." }
-
-        do {
-            try DB.resetWritableStore()
-            try FileManager.default.copyItem(at: staging, to: DB.url)
-            try? FileManager.default.removeItem(at: staging)
-        } catch { return "Restore failed midway: \(error.localizedDescription)" }
-        return "Restored. The next sync continues from where the backup left off."
-    }
 
     private var validKey: Bool {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -277,10 +252,12 @@ struct SyncView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
                     header
+                    if freshInstall { restorePrompt }
                     if ring.connectionIssue != nil { syncStatus }
                     else { preparation }
                     if !ring.busy { pairingKey }
                     connection
+                    BackupCard()
                     support
                     BuildStamp()
                 }
@@ -336,10 +313,59 @@ struct SyncView: View {
         .fileImporter(isPresented: $showRestorePicker,
                       allowedContentTypes: [.data],
                       allowsMultipleSelection: false) { result in
-            restoreNote = restore(from: result)
-            if restoreNote?.hasPrefix("Restored") == true { onReset() }
+            guard case .success(let urls) = result, let picked = urls.first else { restoreNote = "Restore cancelled."; return }
+            restoring = true
+            restoreNote = "Restoring…"
+            Task {
+                let r = await Backup.restore(from: picked)
+                restoring = false
+                restoreNote = r.message
+                if r.ok {
+                    key = Keychain.loadKey() ?? key
+                    ring.reloadRemembered()
+                    BackupStore.shared.refresh()
+                    onReset()
+                }
+            }
+        }
+        .sheet(isPresented: Binding(get: { mintedKey != nil }, set: { if !$0 { mintedKey = nil } })) {
+            if let mintedKey { SaveKeySheet(key: mintedKey, serial: ring.knownSerial) }
+        }
+        .confirmationDialog("Was this ring factory-reset?", isPresented: $confirmPair, titleVisibility: .visible) {
+            Button("Yes, pair it with a new key") {
+                Task { if let minted = await ring.pair() { key = minted; mintedKey = minted } }
+            }
+            Button("Restore from a backup instead") { showRestorePicker = true }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("A ring you've used before keeps its key and refuses a new one. If you've used this app before, restore your backup or paste your key instead.")
         }
         .presentationDragIndicator(.visible)
+    }
+
+    /// No key and no synced data: most likely a reinstall, so lead with the restore.
+    private var freshInstall: Bool {
+        key.isEmpty && !FileManager.default.fileExists(atPath: DB.url.path)
+    }
+
+    private var restorePrompt: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Used Open Oura before?").font(Obs.mono(15)).foregroundStyle(Obs.ink)
+            Text("Restore your backup to bring back your pairing key, history and settings. Don't pair the ring as new: it still has its old key.")
+                .font(Obs.mono(13)).foregroundStyle(Obs.ink2).fixedSize(horizontal: false, vertical: true)
+            Button { showRestorePicker = true } label: {
+                Label("Restore from a backup", systemImage: "arrow.up.doc")
+                    .font(Obs.mono(15)).frame(maxWidth: .infinity, minHeight: 48)
+                    .foregroundStyle(Obs.paper).background(Obs.ink, in: RoundedRectangle(cornerRadius: 14))
+            }
+            .buttonStyle(.plain)
+            .disabled(restoring || ring.busy)
+            Text("Backups are named \"\(Backup.filePrefix)…\" in the folder you chose, often iCloud Drive › \(Backup.folderName).")
+                .font(Obs.mono(12)).foregroundStyle(Obs.muted).fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(Obs.rule.opacity(0.3), in: RoundedRectangle(cornerRadius: 16))
     }
 
     private var header: some View {
@@ -414,7 +440,7 @@ struct SyncView: View {
         VStack(alignment: .leading, spacing: 8) {
             Button {
                 keyFocused = false
-                Task { if let minted = await ring.pair() { key = minted } }
+                confirmPair = true
             } label: {
                 (Text("No key? ").foregroundStyle(Obs.ink2)
                  + Text("Pair a factory-reset ring").foregroundStyle(Obs.ink).underline())
@@ -422,7 +448,7 @@ struct SyncView: View {
             }
             .buttonStyle(.plain)
             .disabled(ring.busy)
-            Text("Write the new key down: it cannot be read back from the ring.")
+            Text("You'll be shown the new key to save: it cannot be read back from the ring.")
                 .font(Obs.mono(13))
                 .foregroundStyle(Obs.muted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -522,8 +548,8 @@ struct SyncView: View {
                 .buttonStyle(.plain)
                 SupportDivider()
                 SupportRow(icon: "arrow.up.doc", title: "Restore from a backup",
-                           detail: restoreNote ?? "Replaces what this iPhone holds",
-                           disabled: ring.busy) { showRestorePicker = true }
+                           detail: restoreNote ?? "Brings back history, settings and the pairing key",
+                           disabled: ring.busy || restoring) { showRestorePicker = true }
                 SupportDivider()
                 NavigationLink {
                     RawDataView()
