@@ -263,6 +263,7 @@ has no `illness`) and the ring-clock warnings (`clock.warnings`). Still iOS-only
   (`hourly_hr` is FFI-only; no `/api` endpoint yet).
 - **Symptom Radar details**: all four biomarkers with their personal band
   (`lower`/`upper`); the web lists only the flagged ones.
+- **Automatic backups (iOS only).** The iOS app backs up its database, pairing key, settings and side files (profile, workouts, bedtime corrections, ring settings) to a folder the user picks outside the app (`apps/ios/OuraApp/Backup.swift`). It does this after a sync (at most every 12 hours), after pairing or an import, and before a reset or restore. "Restore from a backup" brings all of it back after a reinstall. After a new key is paired, the app shows a sheet that stays open until the user confirms they saved the key. The web dashboard reads `oura.db` and a key file on the desktop, so it has no equivalent: back those up yourself.
 
 ## Known gaps (web-only, not yet on iOS)
 
@@ -487,4 +488,3 @@ The web BLE actions (sync, live HR, feature mode) share one operation gate. Live
 HR drains stderr concurrently, retains only a bounded tail, and kills/reaps a
 stalled or disconnected child before releasing the gate. Hardware/firmware live
 HR support still depends on the pinned BLE implementation.
-- **Automatic backups (iOS only).** The iOS app backs up its database, pairing key, settings and side files (profile, workouts, bedtime corrections, ring settings) to a folder the user picks outside the app (`apps/ios/OuraApp/Backup.swift`). It does this after a sync (at most every 12 hours), after pairing or an import, and before a reset or restore. "Restore from a backup" brings all of it back after a reinstall. After a new key is paired, the app shows a sheet that stays open until the user confirms they saved the key. The web dashboard reads `oura.db` and a key file on the desktop, so it has no equivalent: back those up yourself.
