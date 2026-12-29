@@ -752,7 +752,13 @@ final class RingSync: ObservableObject {
             return report.keyHex
         } catch {
             dlog("pair", "FAILED: \(error)")
-            status = "Pairing failed: \(error)"
+            if "\(error)".contains("set_auth_key status 0x01") {
+                // The ring already holds a key (e.g. after reinstalling this app): it
+                // refuses a new one until it is factory-reset.
+                status = "This ring already has a key. Enter your existing pairing key above and tap Sync, or factory-reset the ring first."
+            } else {
+                status = "Pairing failed: \(error)"
+            }
             return nil
         }
     }
