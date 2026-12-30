@@ -20,6 +20,7 @@ pub mod ring_time;
 pub mod sleep_score;
 pub mod stress;
 pub mod symptoms;
+pub mod wear;
 pub mod workouts;
 
 /// An unanchored ring-clock epoch at least this long is worth a warning.
@@ -3135,6 +3136,57 @@ pub fn build_summary(
     // Steps per minute by MET level: learned from an imported Oura export when there
     // is one (oura_export::fit_steps), conservative defaults otherwise.
     let step_params = oura_import.as_ref().map(|v| &v["params"]);
+    // When the ring was worn, off or charging (see `wear`). Built first so minutes
+    // with the ring confirmed off don't count as resting minutes.
+    let wear_map = {
+        let mut obs = wear::Observations::default();
+        obs.pulses = pulse_support.iter().map(|(ds, cu, _)| unix_s_at(*ds, *cu)).collect();
+        for (ds, tag, jstr, cu) in &events {
+            if !is_dated(*ds, *cu) {
+                continue;
+            }
+            let n = name_of(*tag);
+            match n {
+                "temp_event" | "activity_information" | "state_change" => {}
+                "debug_data" if jstr.contains("battery_pct") => {}
+                _ => continue,
+            }
+            let Ok(v) = serde_json::from_str::<Value>(jstr) else { continue };
+            let at = unix_s_at(*ds, *cu);
+            match n {
+                "temp_event" => {
+                    if let Some(c) = v["temps_c"].as_array().and_then(|a| {
+                        a.iter().filter_map(Value::as_f64).max_by(f64::total_cmp)
+                    }) {
+                        obs.temps.push((at, c));
+                    }
+                }
+                "activity_information" => {
+                    if let Some(met) = v["met"].as_array() {
+                        let len = met.len();
+                        for (i, m) in met.iter().enumerate() {
+                            if let Some(mv) = m.as_f64() {
+                                obs.met.push((workouts::activity_minute(at, i, len), mv));
+                            }
+                        }
+                    }
+                }
+                "state_change" => {
+                    if let Some(started) = v["text"].as_str().and_then(wear::charge_mark) {
+                        obs.charge_marks.push((at, started));
+                    }
+                }
+                _ => {
+                    if let Some(p) = v["battery_pct"].as_i64().filter(|p| (0..=100).contains(p)) {
+                        obs.battery.push((at, p));
+                    }
+                }
+            }
+        }
+        wear::Wear::build(&obs)
+    };
+    let low_wear_days = wear_map.low_wear_days(offset_seconds(tz));
+    let wear_minutes = wear_map.day_minutes(offset_seconds(tz));
     // Each minute counts once, even when the ring re-sends an overlapping record.
     let mut seen_minutes: std::collections::HashSet<i64> = Default::default();
     // Each minute's MET, for leaving moving windows out of daytime stress.
@@ -3160,6 +3212,10 @@ pub fn build_summary(
                         continue;
                     }
                     minute_met.insert((unix / 60.0).floor() as i64, mv);
+                    // ring confirmed off the finger: not a resting minute, no steps
+                    if wear_map.is_off(unix) {
+                        continue;
+                    }
                     let local = unix + tz * 3600.0;
                     let day_idx = (local / 86400.0).floor() as i64;
                     let (y, mo, dd) = civil(day_idx);
@@ -3224,6 +3280,9 @@ pub fn build_summary(
                         .get(k)
                         .map(|h| h.iter().map(|v| v.round()).collect::<Vec<f64>>()),
                     "distance_m": distance_m,
+                    "worn_min": wear_minutes.get(k).map(|m| m[0]),
+                    "off_min": wear_minutes.get(k).map(|m| m[1] + m[2]),
+                    "low_wear": low_wear_days.contains(k),
                 }),
             )
         })
@@ -3318,6 +3377,10 @@ pub fn build_summary(
                 let cnt = &prof_cnt[k];
                 let measured: Vec<f64> = sums.iter().zip(cnt.iter())
                     .filter(|(_, c)| **c > 0).map(|(s, c)| s / *c as f64).collect();
+                // a day mostly off the finger says nothing about how active it was
+                if low_wear_days.contains(k) {
+                    return None;
+                }
                 let (y, m, d) = (k.get(0..4)?.parse().ok()?, k.get(5..7)?.parse().ok()?, k.get(8..10)?.parse().ok()?);
                 mean(&measured).map(|above| (days_from_civil(y, m, d), 1.0 + above))
             })
@@ -3682,6 +3745,7 @@ pub fn build_summary(
             "days": v["days"], "first": v["first"], "last": v["last"], "calibrated": v["calibrated"],
         })).unwrap_or(Value::Null),
         "activity_daily": activity_daily,
+        "wear": wear_map.to_json(offset_seconds(tz)),
         "vitals": {
             "hrv": trend(&hrv_stat),
             "rhr": trend(&rhr_stat),

@@ -900,6 +900,7 @@ struct ActivityTab<Header: View>: View {
                 }
                 VStack(alignment: .leading, spacing: 18) {
                     rings
+                    WearDayCard(wear: s.wear, day: day)
                     if day == DayKeys.today, let active = store.active {
                         LiveWorkoutCard(active: active, onEnd: onEndWorkout)
                     }

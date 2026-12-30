@@ -63,6 +63,7 @@ targets:
       - path: BLETransport.swift
       - path: RingSync.swift
       - path: Backup.swift
+      - path: Wear.swift
       - path: ProfileSettings.swift
       - path: ModelProgress.swift
       - path: SleepStaging.swift

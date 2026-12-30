@@ -198,6 +198,11 @@ struct DailyStat: Codable {
     var active_kcal: Double?; var total_kcal: Double?; var steps: Double?; var distance_m: Double?
     /// Estimated steps in each local clock hour, 0–23.
     var steps_hourly: [Double]? = nil
+    /// Minutes the ring was worn / confirmed off that day (see `Wear.swift`).
+    var worn_min: Double? = nil
+    var off_min: Double? = nil
+    /// Off for most of the day: not representative of the day's activity.
+    var low_wear: Bool? = nil
 }
 struct Profile: Codable { var sex: String?; var age: Double?; var height_m: Double?; var weight_kg: Double?; var ring_size: Double? }
 // an activity session: detected on-device by automatic_activity_detection (`source`
@@ -416,6 +421,8 @@ struct Summary: Codable {
     /// The ring's recording features, and every kind of event it has sent.
     var measuring: [RingFeature]?
     var event_counts: [EventCount]?
+    /// When the ring was worn, off or charging.
+    var wear: WearBlock?
     var error: String?
     // `workouts`/`modelErrors` are filled on-device (not in the FFI JSON), so keep them
     // out of decoding.
@@ -423,7 +430,7 @@ struct Summary: Codable {
         case analysis_digest, analysis_version
         case digest, device, nights, clock, vitals, activity_profile, activity_daily, profile, cardio, fitness, error
         case symptoms
-        case imported_history, oura_import, stress, pulse_waveform, measuring, event_counts
+        case imported_history, oura_import, stress, pulse_waveform, measuring, event_counts, wear
         case sleepDebt = "sleep_debt"
     }
     init() {}
@@ -453,6 +460,7 @@ struct Summary: Codable {
         pulse_waveform = try? c.decodeIfPresent(PulseWaveform.self, forKey: .pulse_waveform)
         measuring = try? c.decodeIfPresent([RingFeature].self, forKey: .measuring)
         event_counts = try? c.decodeIfPresent([EventCount].self, forKey: .event_counts)
+        wear = try? c.decodeIfPresent(WearBlock.self, forKey: .wear)
         error = try? c.decodeIfPresent(String.self, forKey: .error)
     }
     /// Ring days plus days only known from an imported Oura export, newest first.

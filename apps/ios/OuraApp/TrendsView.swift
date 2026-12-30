@@ -166,9 +166,10 @@ enum TrendMetric: String, CaseIterable, Identifiable {
             (s.stress?.days ?? [:]).compactMap { day, d in d.verdict == nil ? nil : DatedVital(date: day, value: d.stressed_min) }
                 .sorted { $0.date < $1.date }
         }
-        case .steps: return s.activity_daily.compactMap { day, st in st.steps.map { DatedVital(date: day, value: $0) } }
+        // days mostly off the finger would read as near-zero activity
+        case .steps: return s.activity_daily.compactMap { day, st in st.low_wear == true ? nil : st.steps.map { DatedVital(date: day, value: $0) } }
             .sorted { $0.date < $1.date }
-        case .activeKcal: return s.activity_daily.compactMap { day, st in st.active_kcal.map { DatedVital(date: day, value: $0) } }
+        case .activeKcal: return s.activity_daily.compactMap { day, st in st.low_wear == true ? nil : st.active_kcal.map { DatedVital(date: day, value: $0) } }
             .sorted { $0.date < $1.date }
         }
     }

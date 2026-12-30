@@ -288,6 +288,7 @@ struct TodayTab: View, Equatable, TabHelpers {
             }
             VStack(alignment: .leading, spacing: 14) {
                 readinessCard(s, night: night, day: key)
+                if isToday { RingStatusBanner(wear: s.wear, onSync: actions.sync) }
                 if isToday, backups.needsAttention { backupWarning }
                 if isToday, let active = store.active {
                     LiveWorkoutCard(active: active, onEnd: actions.finishWorkout)

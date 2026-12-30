@@ -269,7 +269,8 @@ final class HealthExport: ObservableObject {
         var out: [HKObject] = []
         for night in s.nights { out.append(contentsOf: sleepSamples(night)) }
         for night in s.nights { out.append(contentsOf: Self.heartSamples(night, canShare: canShare)) }
-        out.append(contentsOf: dailySamples(s.activity_daily))
+        // a day mostly off the finger would write near-zero steps and energy
+        out.append(contentsOf: dailySamples(s.activity_daily.filter { $0.value.low_wear != true }))
         return out
     }
 
