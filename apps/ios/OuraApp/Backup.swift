@@ -66,8 +66,11 @@ enum Backup {
         do {
             let data = try url.bookmarkData()
             UserDefaults.standard.set(data, forKey: bookmarkKey)
+            UserDefaults.standard.removeObject(forKey: lastErrorKey)
+            dlog("backup", "folder set: \(url.lastPathComponent) scoped=\(scoped)")
             return nil
         } catch {
+            dlog("backup", "folder FAILED \(url.lastPathComponent): \(error)")
             return "Couldn't use that folder: \(error.localizedDescription)"
         }
     }
@@ -125,15 +128,37 @@ enum Backup {
         _ = await write(reason: "before \(what)")
     }
 
-    private static func writeBlocking(to folder: URL, reason: String) throws -> String {
+    /// Build a complete backup file in the temporary folder, named for the Files app.
+    static func makeFile(reason: String) throws -> URL {
         let fm = FileManager.default
-        let tmp = fm.temporaryDirectory.appendingPathComponent("backup-\(UUID().uuidString).db")
-        defer { try? fm.removeItem(at: tmp) }
+        let dir = fm.temporaryDirectory.appendingPathComponent("backup-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let tmp = dir.appendingPathComponent(fileName(reason: reason))
         if fm.fileExists(atPath: DB.url.path) {
             try exportDatabase(dbPath: DB.url.path, outPath: tmp.path)
         }
         try addExtras(to: tmp)
+        return tmp
+    }
 
+    /// Build a backup for the share sheet ("Save to Files", AirDrop...).
+    static func shareableFile() async -> URL? {
+        await Task.detached(priority: .userInitiated) {
+            do { return try makeFile(reason: "manual") }
+            catch { dlog("backup", "share copy FAILED: \(error)"); return nil }
+        }.value
+    }
+
+    private static func writeBlocking(to folder: URL, reason: String) throws -> String {
+        let fm = FileManager.default
+        let tmp = try makeFile(reason: reason)
+        defer { try? fm.removeItem(at: tmp.deletingLastPathComponent()) }
+        let name = tmp.lastPathComponent
+        try copyInto(folder: folder, tmp: tmp, name: name)
+        return name
+    }
+
+    private static func fileName(reason: String) -> String {
         let stamp: String = {
             let f = DateFormatter()
             f.locale = Locale(identifier: "en_US_POSIX")
@@ -141,8 +166,11 @@ enum Backup {
             return f.string(from: Date())
         }()
         let suffix = reason == "auto" ? "" : " (\(reason))"
-        let name = "\(filePrefix)\(stamp)\(suffix).db"
+        return "\(filePrefix)\(stamp)\(suffix).db"
+    }
 
+    private static func copyInto(folder: URL, tmp: URL, name: String) throws {
+        let fm = FileManager.default
         let scoped = folder.startAccessingSecurityScopedResource()
         defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
         let dir = folder.lastPathComponent == folderName ? folder : folder.appendingPathComponent(folderName, isDirectory: true)
@@ -164,7 +192,6 @@ enum Backup {
             } catch { failure = error }
         }
         if let e = coordinatorError ?? failure { throw e }
-        return name
     }
 
     private static func prune(_ dir: URL) {
@@ -349,7 +376,6 @@ final class BackupStore: ObservableObject {
 /// itself with a copy button. Shown in the ring sheet and on the pairing screen.
 struct BackupCard: View {
     @ObservedObject private var store = BackupStore.shared
-    @State private var pickFolder = false
     @State private var note: String?
     @State private var reveal = false
     @State private var copied = false
@@ -378,16 +404,23 @@ struct BackupCard: View {
                     pillButton("Back up now", icon: "arrow.clockwise", filled: true, disabled: store.busy) {
                         Task { note = await Backup.write(reason: "manual").map { "Backup failed: \($0)" } ?? "Backed up." }
                     }
-                    pillButton("Change folder", icon: "folder", filled: false, disabled: store.busy) { pickFolder = true }
+                    pillButton("Change folder", icon: "folder", filled: false, disabled: store.busy) { chooseFolder() }
                 }
                 Text("Backs up after a sync, at most every 12 hours, and before anything that erases data. Keeps the last \(Backup.keep).")
                     .font(Obs.mono(12)).foregroundStyle(Obs.muted).fixedSize(horizontal: false, vertical: true)
             } else {
                 Text("Your history, settings and pairing key live only inside this app. Deleting the app erases them. Choose a folder outside the app, such as iCloud Drive, and backups happen on their own.")
                     .font(Obs.mono(13)).foregroundStyle(Obs.ink2).fixedSize(horizontal: false, vertical: true)
-                pillButton("Choose a backup folder", icon: "folder.badge.plus", filled: true, disabled: false) { pickFolder = true }
+                pillButton("Choose a backup folder", icon: "folder.badge.plus", filled: true, disabled: false) { chooseFolder() }
+                Text("Open the folder you want, then tap Open in the top corner.")
+                    .font(Obs.mono(12)).foregroundStyle(Obs.muted).fixedSize(horizontal: false, vertical: true)
             }
-            if let note { Text(note).font(Obs.mono(12)).foregroundStyle(Obs.ink2) }
+            if let note { Text(note).font(Obs.mono(12)).foregroundStyle(Obs.ink2).fixedSize(horizontal: false, vertical: true) }
+            Button(action: shareCopy) {
+                (Text("Or ").foregroundStyle(Obs.ink2) + Text("save a backup copy by hand").foregroundStyle(Obs.ink).underline())
+                    .font(Obs.mono(12))
+            }
+            .buttonStyle(.plain)
 
             if let key {
                 Rectangle().fill(Obs.rule).frame(height: 1)
@@ -411,11 +444,27 @@ struct BackupCard: View {
             }
         }
         .obsCard()
-        .fileImporter(isPresented: $pickFolder, allowedContentTypes: [.folder], allowsMultipleSelection: false) { result in
-            guard case .success(let urls) = result, let url = urls.first else { return }
+    }
+
+    /// The system folder picker, presented by UIKit: SwiftUI's file importer only works
+    /// once per screen, and the pairing screen already has one for restores.
+    private func chooseFolder() {
+        note = nil
+        FolderPicker.shared.present { url in
+            guard let url else { dlog("backup", "folder picker cancelled"); return }
             if let err = Backup.setFolder(url) { note = err; return }
             store.refresh()
+            note = "Folder saved. Backing up…"
             Task { note = await Backup.write(reason: "manual").map { "Backup failed: \($0)" } ?? "Backed up. Future backups happen on their own." }
+        }
+    }
+
+    private func shareCopy() {
+        note = "Preparing a backup file…"
+        Task {
+            guard let url = await Backup.shareableFile() else { note = "Couldn't make a backup file."; return }
+            note = nil
+            FolderPicker.share(url)
         }
     }
 
@@ -431,6 +480,48 @@ struct BackupCard: View {
         .buttonStyle(.plain)
         .disabled(disabled)
         .opacity(disabled ? 0.5 : 1)
+    }
+}
+
+/// Presents UIKit's folder picker and share sheet over whatever is on screen.
+final class FolderPicker: NSObject, UIDocumentPickerDelegate {
+    static let shared = FolderPicker()
+    private var completion: ((URL?) -> Void)?
+
+    func present(_ completion: @escaping (URL?) -> Void) {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
+        picker.allowsMultipleSelection = false
+        picker.delegate = self
+        self.completion = completion
+        guard let top = Self.topController() else { completion(nil); return }
+        top.present(picker, animated: true)
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        completion?(urls.first)
+        completion = nil
+    }
+
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        completion?(nil)
+        completion = nil
+    }
+
+    static func share(_ url: URL) {
+        let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        guard let top = topController() else { return }
+        sheet.popoverPresentationController?.sourceView = top.view
+        top.present(sheet, animated: true)
+    }
+
+    static func topController() -> UIViewController? {
+        let window = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .first { $0.isKeyWindow }
+        var top = window?.rootViewController
+        while let next = top?.presentedViewController { top = next }
+        return top
     }
 }
 
