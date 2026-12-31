@@ -360,7 +360,7 @@ struct SyncView: View {
             }
             .buttonStyle(.plain)
             .disabled(restoring || ring.busy)
-            Text("Backups are named \"\(Backup.filePrefix)…\" in the folder you chose, often iCloud Drive › \(Backup.folderName).")
+            Text("Look for \"\(Backup.singleFileName)\" where you saved it, often iCloud Drive.")
                 .font(Obs.mono(12)).foregroundStyle(Obs.muted).fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)

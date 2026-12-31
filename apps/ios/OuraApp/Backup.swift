@@ -27,13 +27,17 @@ enum Backup {
     static let staleAfter: TimeInterval = 3 * 86_400
 
     fileprivate static let bookmarkKey = "backup.folder-bookmark"
+    /// A single backup file the user saved through "Save to Files"; updated in place.
+    fileprivate static let fileBookmarkKey = "backup.file-bookmark"
+    /// The name of that file.
+    static let singleFileName = "Open Oura backup.db"
     fileprivate static let lastAtKey = "backup.last-at"
     fileprivate static let lastErrorKey = "backup.last-error"
     fileprivate static let lastFileKey = "backup.last-file"
 
     /// Settings that belong to this install or this phone, never restored.
     private static let localOnlyDefaults: Set<String> = [
-        bookmarkKey, lastAtKey, lastErrorKey, lastFileKey,
+        bookmarkKey, fileBookmarkKey, lastAtKey, lastErrorKey, lastFileKey,
         "ring.peripheral-uuid",
     ]
     /// Files beside the database that a backup carries.
@@ -41,7 +45,54 @@ enum Backup {
 
     // MARK: folder
 
-    static var isConfigured: Bool { UserDefaults.standard.data(forKey: bookmarkKey) != nil }
+    static var isConfigured: Bool {
+        UserDefaults.standard.data(forKey: bookmarkKey) != nil || UserDefaults.standard.data(forKey: fileBookmarkKey) != nil
+    }
+
+    /// The backup file saved through "Save to Files", if that is how backups are set up.
+    static func pickedFile() -> URL? {
+        guard let data = UserDefaults.standard.data(forKey: fileBookmarkKey) else { return nil }
+        var stale = false
+        guard let url = try? URL(resolvingBookmarkData: data, options: [], relativeTo: nil,
+                                 bookmarkDataIsStale: &stale) else { return nil }
+        if stale {
+            let scoped = url.startAccessingSecurityScopedResource()
+            if let fresh = try? url.bookmarkData() { UserDefaults.standard.set(fresh, forKey: fileBookmarkKey) }
+            if scoped { url.stopAccessingSecurityScopedResource() }
+        }
+        return url
+    }
+
+    /// Remember the backup file the user just saved. Returns an error message, or nil.
+    static func setFile(_ url: URL) -> String? {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let data = try url.bookmarkData()
+            UserDefaults.standard.set(data, forKey: fileBookmarkKey)
+            UserDefaults.standard.removeObject(forKey: bookmarkKey)
+            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: lastAtKey)
+            UserDefaults.standard.set(url.lastPathComponent, forKey: lastFileKey)
+            UserDefaults.standard.removeObject(forKey: lastErrorKey)
+            dlog("backup", "file set: \(url.deletingLastPathComponent().lastPathComponent)/\(url.lastPathComponent) scoped=\(scoped)")
+            return nil
+        } catch {
+            dlog("backup", "file FAILED \(url.lastPathComponent): \(error)")
+            return "Saved, but automatic updates can't use that place: \(error.localizedDescription)"
+        }
+    }
+
+    /// A fresh backup named for "Save to Files", for choosing where backups go.
+    static func exportCandidate() async -> URL? {
+        await Task.detached(priority: .userInitiated) {
+            do {
+                let built = try makeFile(reason: "auto")
+                let named = built.deletingLastPathComponent().appendingPathComponent(singleFileName)
+                try FileManager.default.moveItem(at: built, to: named)
+                return named
+            } catch { dlog("backup", "export copy FAILED: \(error)"); return nil }
+        }.value
+    }
     static var lastAt: Date? {
         let t = UserDefaults.standard.double(forKey: lastAtKey)
         return t > 0 ? Date(timeIntervalSince1970: t) : nil
@@ -76,11 +127,16 @@ enum Backup {
     }
 
     static func forgetFolder() {
-        for k in [bookmarkKey, lastAtKey, lastErrorKey, lastFileKey] { UserDefaults.standard.removeObject(forKey: k) }
+        for k in [bookmarkKey, fileBookmarkKey, lastAtKey, lastErrorKey, lastFileKey] { UserDefaults.standard.removeObject(forKey: k) }
     }
 
     /// "iCloud Drive › Open Oura backups", as far as the picked folder's name tells.
     static var locationLabel: String? {
+        if let file = pickedFile() {
+            let parent = file.deletingLastPathComponent().lastPathComponent
+            let place = parent == "Mobile Documents" || parent == "com~apple~CloudDocs" ? "iCloud Drive" : parent
+            return "\(place) › \(file.lastPathComponent)"
+        }
         guard let url = pickedFolder() else { return nil }
         let name = url.lastPathComponent
         if name == folderName { return name }
@@ -100,11 +156,13 @@ enum Backup {
     /// Write a backup now. Returns nil on success, else what went wrong.
     @discardableResult
     static func write(reason: String) async -> String? {
-        guard let folder = pickedFolder() else { return "No backup folder chosen" }
+        let file = pickedFile()
+        let folder = file == nil ? pickedFolder() : nil
+        guard file != nil || folder != nil else { return "No backup location chosen" }
         await BackupStore.shared.setBusy(true)
         let result: String? = await Task.detached(priority: .utility) {
             do {
-                let name = try writeBlocking(to: folder, reason: reason)
+                let name = try file.map { try writeInPlace($0) } ?? writeBlocking(to: folder!, reason: reason)
                 UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: lastAtKey)
                 UserDefaults.standard.set(name, forKey: lastFileKey)
                 UserDefaults.standard.removeObject(forKey: lastErrorKey)
@@ -147,6 +205,23 @@ enum Backup {
             do { return try makeFile(reason: "manual") }
             catch { dlog("backup", "share copy FAILED: \(error)"); return nil }
         }.value
+    }
+
+    /// Overwrite the one backup file the user saved, keeping its place and name.
+    private static func writeInPlace(_ file: URL) throws -> String {
+        let fm = FileManager.default
+        let tmp = try makeFile(reason: "auto")
+        defer { try? fm.removeItem(at: tmp.deletingLastPathComponent()) }
+        let data = try Data(contentsOf: tmp)
+        let scoped = file.startAccessingSecurityScopedResource()
+        defer { if scoped { file.stopAccessingSecurityScopedResource() } }
+        var failure: Error?
+        var coordinatorError: NSError?
+        NSFileCoordinator().coordinate(writingItemAt: file, options: .forReplacing, error: &coordinatorError) { url in
+            do { try data.write(to: url) } catch { failure = error }
+        }
+        if let e = coordinatorError ?? failure { throw e }
+        return file.lastPathComponent
     }
 
     private static func writeBlocking(to folder: URL, reason: String) throws -> String {
@@ -404,15 +479,15 @@ struct BackupCard: View {
                     pillButton("Back up now", icon: "arrow.clockwise", filled: true, disabled: store.busy) {
                         Task { note = await Backup.write(reason: "manual").map { "Backup failed: \($0)" } ?? "Backed up." }
                     }
-                    pillButton("Change folder", icon: "folder", filled: false, disabled: store.busy) { chooseFolder() }
+                    pillButton("Change location", icon: "folder", filled: false, disabled: store.busy) { chooseLocation() }
                 }
-                Text("Backs up after a sync, at most every 12 hours, and before anything that erases data. Keeps the last \(Backup.keep).")
+                Text("Backs up after a sync, at most every 12 hours, and before anything that erases data, by updating the backup file in place.")
                     .font(Obs.mono(12)).foregroundStyle(Obs.muted).fixedSize(horizontal: false, vertical: true)
             } else {
-                Text("Your history, settings and pairing key live only inside this app. Deleting the app erases them. Choose a folder outside the app, such as iCloud Drive, and backups happen on their own.")
+                Text("Your history, settings and pairing key live only inside this app. Deleting the app erases them. Save a backup somewhere outside the app, such as iCloud Drive, and it stays up to date on its own.")
                     .font(Obs.mono(13)).foregroundStyle(Obs.ink2).fixedSize(horizontal: false, vertical: true)
-                pillButton("Choose a backup folder", icon: "folder.badge.plus", filled: true, disabled: false) { chooseFolder() }
-                Text("Open the folder you want, then tap Open in the top corner.")
+                pillButton("Choose where to save backups", icon: "folder.badge.plus", filled: true, disabled: store.busy) { chooseLocation() }
+                Text("Pick a place such as iCloud Drive, then tap Move or Save in the top corner.")
                     .font(Obs.mono(12)).foregroundStyle(Obs.muted).fixedSize(horizontal: false, vertical: true)
             }
             if let note { Text(note).font(Obs.mono(12)).foregroundStyle(Obs.ink2).fixedSize(horizontal: false, vertical: true) }
@@ -446,16 +521,20 @@ struct BackupCard: View {
         .obsCard()
     }
 
-    /// The system folder picker, presented by UIKit: SwiftUI's file importer only works
-    /// once per screen, and the pairing screen already has one for restores.
-    private func chooseFolder() {
-        note = nil
-        FolderPicker.shared.present { url in
-            guard let url else { dlog("backup", "folder picker cancelled"); return }
-            if let err = Backup.setFolder(url) { note = err; return }
-            store.refresh()
-            note = "Folder saved. Backing up…"
-            Task { note = await Backup.write(reason: "manual").map { "Backup failed: \($0)" } ?? "Backed up. Future backups happen on their own." }
+    /// Save a first backup through the system "Save to Files" picker, then keep that
+    /// file up to date. (A folder picker returned "cancelled" on Open for some
+    /// locations; saving a file works everywhere Files can write.)
+    private func chooseLocation() {
+        note = "Preparing a backup file…"
+        Task {
+            guard let file = await Backup.exportCandidate() else { note = "Couldn't make a backup file."; return }
+            note = nil
+            FolderPicker.shared.export(file) { saved in
+                guard let saved else { dlog("backup", "save picker cancelled"); return }
+                if let err = Backup.setFile(saved) { note = err; return }
+                store.refresh()
+                note = "Saved. Future backups update this file on their own."
+            }
         }
     }
 
@@ -493,16 +572,27 @@ final class FolderPicker: NSObject, UIDocumentPickerDelegate {
         picker.allowsMultipleSelection = false
         picker.delegate = self
         self.completion = completion
-        guard let top = Self.topController() else { completion(nil); return }
+        guard let top = Self.topController() else { dlog("backup", "no screen to present the picker on"); completion(nil); return }
+        top.present(picker, animated: true)
+    }
+
+    /// "Save to Files": move `file` wherever the user picks; returns its new location.
+    func export(_ file: URL, _ completion: @escaping (URL?) -> Void) {
+        let picker = UIDocumentPickerViewController(forExporting: [file], asCopy: false)
+        picker.delegate = self
+        self.completion = completion
+        guard let top = Self.topController() else { dlog("backup", "no screen to present the picker on"); completion(nil); return }
         top.present(picker, animated: true)
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        dlog("backup", "picker returned \(urls.count) item(s)")
         completion?(urls.first)
         completion = nil
     }
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        dlog("backup", "picker reported cancel")
         completion?(nil)
         completion = nil
     }
